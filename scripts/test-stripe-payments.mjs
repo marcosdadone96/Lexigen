@@ -251,6 +251,22 @@ async function sendEvent(type, object) {
   ok(json(userKey(H)).plan === 'pro', '6e manual Pro untouched');
   ok(json(userKey(T)).plan === 'pro', '6f a cancelled + an active sub keeps Pro');
   ok(body.stats?.activated === 1 && body.stats?.revoked === 1, `6g stats ${JSON.stringify(body.stats)}`);
+
+  // The run leaves a summary in Blobs: its logs are only in the owner's Netlify dashboard.
+  const last = json('reconcile:last');
+  ok(last?.ok === true && last.stats?.subscriptions === 6 && last.stats?.activated === 1 && last.stats?.revoked === 1
+    && !Number.isNaN(Date.parse(last.at)), `6h run summary stored (${JSON.stringify(last)})`);
+  ok(!/@|cus_/.test(JSON.stringify(last)), '6i run summary holds no e-mail or customer id');
+
+  stripeDown = true;
+  const down = await reconcile.handler({});
+  stripeDown = false;
+  const hist = json('reconcile:history');
+  ok(down.statusCode === 500 && json('reconcile:last')?.ok === false && /down/.test(json('reconcile:last')?.error || ''),
+    '6j Stripe failure is recorded as a failed run');
+  ok(Array.isArray(hist) && hist.length === 2 && hist[0].ok === false && hist[1].ok === true, '6k history keeps runs newest first');
+  for (let i = 0; i < 35; i++) await reconcile.handler({});
+  ok(json('reconcile:history').length === 30, `6l history capped at 30 (${json('reconcile:history').length})`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -128,12 +128,38 @@ async function reconcileSubscriptions(store, subs, stats) {
   }
 }
 
-exports.handler = async (event) => {
-  const secret = String(process.env.STRIPE_SECRET_KEY || '').trim();
-  if (!secret) {
-    console.warn('[reconcile] STRIPE_SECRET_KEY not set — skipping');
-    return { statusCode: 200, body: JSON.stringify({ skipped: true, reason: 'no_secret' }) };
+// Run summary kept in Blobs so the nightly pass can be checked without the Netlify
+// dashboard (its function logs are only visible to the account owner, and the free
+// plan cannot add team members). Counts only: no e-mails or customer ids.
+const RUN_LAST_KEY = 'reconcile:last';
+const RUN_HISTORY_KEY = 'reconcile:history';
+const RUN_HISTORY_MAX = 30;
+
+async function recordRun(store, run) {
+  if (!store) return;
+  try {
+    await store.setJSON(RUN_LAST_KEY, run);
+    let history = [];
+    try {
+      history = (await store.get(RUN_HISTORY_KEY, { type: 'json' })) || [];
+    } catch (_) {
+      history = [];
+    }
+    if (!Array.isArray(history)) history = [];
+    history.unshift(run);
+    await store.setJSON(RUN_HISTORY_KEY, history.slice(0, RUN_HISTORY_MAX));
+  } catch (err) {
+    console.error('[reconcile] could not record run summary:', err.message);
   }
+}
+
+exports.handler = async (event) => {
+  const startedAt = Date.now();
+  const run = (fields) => ({
+    at: new Date(startedAt).toISOString(),
+    durationMs: Date.now() - startedAt,
+    ...fields,
+  });
 
   // Same store as every other function (it used getStore('lexicoil'), a store nothing
   // else writes, so the nightly pass never found a user).
@@ -141,13 +167,23 @@ exports.handler = async (event) => {
   if (!store) {
     return { statusCode: 500, body: JSON.stringify({ error: 'store_unavailable' }) };
   }
-  const stats = { checked: 0, activated: 0, revoked: 0, errors: 0, generationsPurged: 0 };
+
+  const secret = String(process.env.STRIPE_SECRET_KEY || '').trim();
+  if (!secret) {
+    console.warn('[reconcile] STRIPE_SECRET_KEY not set — skipping');
+    await recordRun(store, run({ ok: false, skipped: 'no_secret' }));
+    return { statusCode: 200, body: JSON.stringify({ skipped: true, reason: 'no_secret' }) };
+  }
+
+  const stats = { subscriptions: 0, checked: 0, activated: 0, revoked: 0, errors: 0, generationsPurged: 0 };
 
   try {
     const subs = await fetchAllSubscriptions(secret);
+    stats.subscriptions = subs.length;
     await reconcileSubscriptions(store, subs, stats);
   } catch (err) {
     console.error('[reconcile] fatal error:', err.message);
+    await recordRun(store, run({ ok: false, error: String(err.message || err).slice(0, 200), stats }));
     return { statusCode: 500, body: JSON.stringify({ error: err.message, stats }) };
   }
 
@@ -159,11 +195,13 @@ exports.handler = async (event) => {
       }
     } catch (err) {
       console.error('[reconcile] generation purge failed:', err.message);
+      stats.purgeFailed = true;
     }
   }
 
   console.log('[reconcile] done', stats);
+  await recordRun(store, run({ ok: stats.errors === 0, stats }));
   return { statusCode: 200, body: JSON.stringify({ ok: true, stats }) };
 };
 
-exports._test = { reconcileSubscriptions, emailFromSub, planFromSub };
+exports._test = { reconcileSubscriptions, emailFromSub, planFromSub, RUN_LAST_KEY, RUN_HISTORY_KEY };
