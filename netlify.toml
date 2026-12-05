@@ -6,6 +6,9 @@
 [functions."stripe-reconcile"]
   schedule = "0 2 * * *"
 
+[functions."supabase-keepalive"]
+  schedule = "0 */6 * * *"  # free plan pauses after ~7 idle days; see the function header
+
 [functions."vocab-bg-sweep"]
   schedule = "*/30 * * * *"
 
