@@ -2,7 +2,8 @@
 /**
  * Stripe payment flows end to end against a mock Blobs store and a mock Stripe API:
  * activation keeps paid credits, Pro Max survives stripe-confirm, an old session cannot
- * re-activate a cancelled subscription, refunds of packs keep the plan, a pack is credited
+ * re-activate a cancelled subscription, refunds of packs take their credits back and keep
+ * the plan (also when the charge has no metadata, as checkout packs do), a pack is credited
  * once across payment_intent/charge events, and the nightly reconcile reads the real store.
  *
  * Run: node scripts/test-stripe-payments.mjs
@@ -63,13 +64,21 @@ emailMod.sendPaymentFailedEmail = async () => {};
 
 // ── mock Stripe API ──
 const sessions = new Map();
+const paymentIntents = new Map();
 let subscriptionsList = [];
+let stripeDown = false;
 globalThis.fetch = async (url) => {
   const u = new URL(String(url));
+  if (stripeDown) return { ok: false, status: 503, json: async () => ({ error: { message: 'mock: down' } }) };
   let body;
   const m = u.pathname.match(/^\/v1\/checkout\/sessions\/([^/]+)$/);
+  const p = u.pathname.match(/^\/v1\/payment_intents\/([^/]+)$/);
   if (m && sessions.has(m[1])) body = sessions.get(m[1]);
-  else if (u.pathname === '/v1/subscriptions') body = { data: subscriptionsList, has_more: false };
+  else if (p) body = paymentIntents.get(p[1]) || { id: p[1], metadata: {} };
+  else if (u.pathname === '/v1/checkout/sessions') {
+    const pi = u.searchParams.get('payment_intent');
+    body = { data: [...sessions.values()].filter((s) => s.payment_intent === pi), has_more: false };
+  } else if (u.pathname === '/v1/subscriptions') body = { data: subscriptionsList, has_more: false };
   else return { ok: false, status: 404, json: async () => ({ error: { message: `mock: ${u.pathname}` } }) };
   return { ok: true, status: 200, json: async () => body };
 };
@@ -160,14 +169,49 @@ async function sendEvent(type, object) {
   ok(json(userKey(e)).plan === 'free', '3b user stays free');
 }
 
-// 4. Refunding a credit pack keeps the plan
+// 4. Refunding a credit pack takes its credits back and keeps the plan
 {
   const e = 'refund@test.com';
+  const top = () => json(`quota:${e}`)?.creditTopups;
   addUser(e, { plan: 'pro', pro: true, billingSource: 'stripe' });
-  await sendEvent('charge.refunded', { id: 'ch_r', metadata: { kind: 'credit_pack', email: e, credits: '40' } });
-  ok(json(userKey(e)).plan === 'pro', '4a credit-pack refund keeps Pro');
-  await sendEvent('charge.refunded', { id: 'ch_s', metadata: { email: e } });
-  ok(json(userKey(e)).plan === 'free', '4b a non-pack refund still revokes');
+  put(`quota:${e}`, { month: '2026-12', creditTopups: 95 });
+
+  // auto-recharge style: the pack metadata is on the charge itself
+  await sendEvent('charge.refunded', { id: 'ch_r', amount: 1400, amount_refunded: 1400, metadata: { kind: 'credit_pack', email: e, credits: '40' } });
+  ok(json(userKey(e)).plan === 'pro', '4a pack refund (metadata on charge) keeps Pro');
+  ok(top() === 55, `4b its 40 credits are taken back (${top()})`);
+
+  // checkout style, as in production on 5 Dec: the charge carries no metadata at all
+  sessions.set('cs_pack', { id: 'cs_pack', mode: 'payment', payment_intent: 'pi_ck', metadata: { kind: 'credit_pack', email: e, credits: '40', pack: '40' } });
+  const ck = { id: 'ch_ck', payment_intent: 'pi_ck', amount: 1400, amount_refunded: 1400, metadata: {}, billing_details: { email: e } };
+  await sendEvent('charge.refunded', ck);
+  ok(json(userKey(e)).plan === 'pro', '4c checkout pack refund (no metadata on charge) keeps Pro');
+  ok(top() === 15, `4d checkout pack credits taken back (${top()})`);
+  await sendEvent('charge.refunded', ck);
+  ok(top() === 15, `4e replaying the same refund removes nothing more (${top()})`);
+
+  // partial refunds of a 100 pack: half, then the rest
+  put(`quota:${e}`, { month: '2026-12', creditTopups: 100 });
+  const half = { id: 'ch_100', amount: 3000, amount_refunded: 1500, metadata: { kind: 'credit_pack', email: e, credits: '100' } };
+  await sendEvent('charge.refunded', half);
+  ok(top() === 50, `4f half refund takes half the credits (${top()})`);
+  await sendEvent('charge.refunded', { ...half, amount_refunded: 3000 });
+  ok(top() === 0, `4g second refund takes the rest (${top()})`);
+
+  // credits already spent: never below zero
+  put(`quota:${e}`, { month: '2026-12', creditTopups: 10 });
+  await sendEvent('charge.refunded', { id: 'ch_spent', amount: 1400, amount_refunded: 1400, metadata: { kind: 'credit_pack', email: e, credits: '40' } });
+  ok(top() === 0, `4h spent credits: balance stops at 0 (${top()})`);
+
+  // Stripe unreachable: answer 500 so Stripe retries, plan untouched
+  stripeDown = true;
+  const r = await sendEvent('charge.refunded', { id: 'ch_down', payment_intent: 'pi_down', amount: 1300, amount_refunded: 1300, metadata: {}, billing_details: { email: e } });
+  stripeDown = false;
+  ok(r.statusCode === 500 && json(userKey(e)).plan === 'pro', `4i lookup failure -> ${r.statusCode}, plan kept`);
+
+  // a subscription refund (no pack anywhere) still revokes
+  await sendEvent('charge.refunded', { id: 'ch_s', payment_intent: 'pi_sub', amount: 1300, amount_refunded: 1300, metadata: { email: e } });
+  ok(json(userKey(e)).plan === 'free', '4j a non-pack refund still revokes');
 }
 
 // 5. A pack is credited once across payment_intent.succeeded + charge.succeeded

@@ -189,6 +189,7 @@ function refreshUserDropdown(){
   const metaEl=document.getElementById('udMeta');
   const upBtn=document.getElementById('udUpgrade');
   const subBtn=document.getElementById('udManageSub');
+  const creditsBtn=document.getElementById('udBuyCredits');
   const inBtn=document.getElementById('udSignIn');
   const outBtn=document.getElementById('udLogout');
   const outSep=document.getElementById('udLogoutSep');
@@ -206,6 +207,7 @@ function refreshUserDropdown(){
     metaEl.textContent=`${qUsed}/${qMax} AI tries used. Create a free account to sync across devices.`;
     setMenuBtn(upBtn,false);
     setMenuBtn(subBtn,false);
+    setMenuBtn(creditsBtn,false);
     setMenuBtn(inBtn,true);
     setMenuBtn(outBtn,false);
     if(outSep)outSep.hidden=true;
@@ -237,6 +239,8 @@ function refreshUserDropdown(){
   setMenuBtn(upBtn,!pro);
   const canManageBilling=pro&&S.user?.billingSource!=='manual';
   setMenuBtn(subBtn,canManageBilling);
+  // Packs are sold to every signed-in plan; before this the modal only opened once credits ran out.
+  setMenuBtn(creditsBtn,typeof openCreditPackModal==='function');
   setMenuBtn(inBtn,false);
   setMenuBtn(outBtn,true);
   const delBtn=document.getElementById('udDeleteAccount');
@@ -263,6 +267,7 @@ function closeUserMenu(){
   if(btn)btn.setAttribute('aria-expanded','false');
 }
 function userMenuUpgrade(){closeUserMenu();showUpgrade();}
+function userMenuBuyCredits(){closeUserMenu();if(typeof openCreditPackModal==='function')openCreditPackModal();}
 function userMenuManageSubscription(){
   closeUserMenu();
   if(typeof openStripePortal==='function')openStripePortal();
