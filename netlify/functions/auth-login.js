@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { getStoreForEvent } = require('./lib/blobStore.js');
+const { clientIp } = require('./lib/clientIp.js');
 const {
   getJwtSecret,
   normalizeEmail,
@@ -47,7 +48,7 @@ exports.handler = async (event) => {
 
   const store = getStoreForEvent(event);
 
-  const ip = (event.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+  const ip = clientIp(event);
   const ipSalt =
     process.env.GUEST_IP_SALT ||
     process.env.AUTH_JWT_SECRET ||

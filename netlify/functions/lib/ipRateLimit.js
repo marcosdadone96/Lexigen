@@ -1,15 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-
-function clientIp(event) {
-  const raw =
-    event?.headers?.['x-forwarded-for'] ||
-    event?.headers?.['X-Forwarded-For'] ||
-    event?.headers?.['client-ip'] ||
-    '';
-  return String(raw).split(',')[0].trim() || 'unknown';
-}
+const { clientIp } = require('./clientIp.js');
 
 function ipHash(event, saltSuffix = 'lexicoil-guest') {
   const ip = clientIp(event);
