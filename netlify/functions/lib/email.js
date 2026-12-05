@@ -181,4 +181,32 @@ async function sendSignupConfirmationEmail(to, name, verifyUrl) {
   return data;
 }
 
-module.exports = { sendProWelcomeEmail, sendPasswordResetEmail, sendPaymentFailedEmail, sendSignupConfirmationEmail };
+/** Plain-text operations alert to OPS_ALERT_EMAIL (no-op when either env var is missing). */
+async function sendOpsAlertEmail(subject, text) {
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const to = String(process.env.OPS_ALERT_EMAIL || '').trim();
+  if (!apiKey || !to) return { skipped: true };
+
+  const from = String(process.env.RESEND_FROM || 'LexiCoil <noreply@lexicoil.com>').trim();
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ from, to: [to], subject: `[LexiCoil ops] ${subject}`, text }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.message || data.error || `Resend error ${res.status}`);
+  }
+  return data;
+}
+
+module.exports = {
+  sendProWelcomeEmail,
+  sendPasswordResetEmail,
+  sendPaymentFailedEmail,
+  sendSignupConfirmationEmail,
+  sendOpsAlertEmail,
+};
