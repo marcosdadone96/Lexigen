@@ -674,15 +674,9 @@ const Auth = (() => {
     const em = String(email || '').trim().toLowerCase();
     if (!em) throw new Error('Enter your email address.');
 
-    if (supabaseEnabled && SupabaseAuth.isReady()) {
-      const sb = SupabaseAuth.getClient();
-      const { error } = await sb.auth.resetPasswordForEmail(em, {
-        redirectTo: `${SupabaseAuth.getEmailRedirectUrl()}?type=recovery`,
-      });
-      if (error) throw new Error(mapSupabaseError(error));
-      return { ok: true };
-    }
-
+    // Always ask the server: only it knows whether the password lives in Blobs
+    // (reset mail via Resend) or in Supabase (GoTrue /recover). Calling Supabase
+    // from here left legacy accounts with a silent 200 and no mail.
     const { res, data } = await api('auth-forgot', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
