@@ -89,7 +89,7 @@ async function doForgotPassword(){
   setAuthLoading(true,'btnLogin','Sending…','Sign In →');
   try{
     const data=await Auth.forgotPassword(em.trim());
-    setAMsg(data?.message||'If that email exists, a reset link was sent.',true);
+    setAMsg(data?.message||'If that email exists, a reset link was sent. Check your spam or junk folder if it does not arrive in a few minutes.',true);
   }catch(e){setAMsg(e.message);}
   finally{setAuthLoading(false,'btnLogin','Sending…','Sign In →');}
 }

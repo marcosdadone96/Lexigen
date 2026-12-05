@@ -160,6 +160,46 @@ async function fetchSupabaseUser(supabaseUrl, anonKey, accessToken) {
   return { user, error: null };
 }
 
+/**
+ * Ask GoTrue to e-mail a password-recovery link (same call as supabase-js
+ * `resetPasswordForEmail`). GoTrue answers 200 for unknown addresses too, so
+ * `ok` means "accepted", not "an e-mail went out".
+ */
+async function supabaseRecover(supabaseUrl, anonKey, email, redirectTo) {
+  const base = supabaseBase(supabaseUrl);
+  if (!base || !anonKey) return { ok: false, error: 'supabase_not_configured' };
+
+  const qs = redirectTo ? `?redirect_to=${encodeURIComponent(redirectTo)}` : '';
+  let res;
+  try {
+    res = await fetch(`${base}/auth/v1/recover${qs}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+      },
+      body: JSON.stringify({ email }),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (err) {
+    console.error('[supabaseAuthRest] recover fetch failed:', err.message);
+    return { ok: false, error: 'supabase_unreachable' };
+  }
+  if (!res.ok) {
+    let data = {};
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = {};
+    }
+    const msg = String(data.error_description || data.msg || data.error || `status ${res.status}`);
+    console.error('[supabaseAuthRest] recover failed:', res.status, msg);
+    return { ok: false, error: 'supabase_recover_failed', status: res.status };
+  }
+  return { ok: true, error: null };
+}
+
 module.exports = {
   readSupabaseEnv,
   clientAuthDisabled,
@@ -169,4 +209,5 @@ module.exports = {
   supabaseClientEnabled,
   supabasePasswordGrant,
   fetchSupabaseUser,
+  supabaseRecover,
 };

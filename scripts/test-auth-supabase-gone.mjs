@@ -75,6 +75,9 @@ const { handler: forgot } = require('../netlify/functions/auth-forgot.js');
 mem.set('user:a@example.com', JSON.stringify({ name: 'A', email: 'a@example.com', supabaseId: 'uuid-1' }));
 mem.set('user:b@example.com', JSON.stringify({ name: 'B', email: 'b@example.com', passwordHash: 'x' }));
 
+// Supabase gone for this block: GoTrue /recover cannot be reached.
+process.env.SUPABASE_URL = 'https://gone.supabase.co';
+globalThis.fetch = async () => { throw dnsErr(); };
 const f1 = await call(forgot, ev({ email: 'a@example.com' }));
 const f2 = await call(forgot, ev({ email: 'a@example.com' }, '198.51.100.1'));
 const resets = sent.filter((s) => s[0] === 'reset' && s[1] === 'a@example.com').length;
@@ -87,6 +90,51 @@ for (let i = 0; i < 6; i++) last = await call(forgot, ev({ email: `nobody${i}@ex
 check('forgot: 6th request from one IP in an hour → 429', last.status === 429, String(last.status));
 const other = await call(forgot, ev({ email: 'b@example.com' }, '198.51.100.8'));
 check('forgot: another IP is not affected', other.status === 200 && sent.some((s) => s[1] === 'b@example.com'));
+
+// Supabase up (5 dic 2026): the browser used to call GoTrue directly, which answers
+// 200 for addresses it does not know, so Blobs-password accounts never got a mail.
+// The server now routes by who owns the password.
+const recovers = [];
+process.env.SUPABASE_URL = 'https://live.supabase.co';
+globalThis.fetch = async (url, init) => {
+  recovers.push({ url: String(url), body: JSON.parse(init?.body || '{}') });
+  return { ok: true, status: 200, json: async () => ({}) };
+};
+mem.set('user:d@example.com', JSON.stringify({ name: 'D', email: 'd@example.com', passwordHash: 'y' }));
+mem.set('user:e@example.com', JSON.stringify({ name: 'E', email: 'e@example.com', supabaseId: 'uuid-2' }));
+const sentBefore = sent.length;
+const fd = await call(forgot, ev({ email: 'd@example.com' }, '198.51.100.40'));
+check('forgot (Supabase up): Blobs-password account gets the Resend link, Supabase not called',
+  fd.status === 200 && sent.slice(sentBefore).some((s) => s[0] === 'reset' && s[1] === 'd@example.com') && recovers.length === 0,
+  `${recovers.length} recover calls`);
+const fe = await call(forgot, ev({ email: 'e@example.com' }, '198.51.100.41'));
+const ffresh = await call(forgot, ev({ email: 'only-in-supabase@example.com' }, '198.51.100.42'));
+const recE = recovers.find((r) => r.body.email === 'e@example.com');
+check('forgot (Supabase up): Supabase account → GoTrue /recover, no Resend mail',
+  fe.status === 200 && Boolean(recE) && !sent.slice(sentBefore).some((s) => s[1] === 'e@example.com'));
+check('forgot (Supabase up): recover link lands on /confirmacion?type=recovery',
+  Boolean(recE) && recE.url.startsWith('https://live.supabase.co/auth/v1/recover?redirect_to=')
+    && decodeURIComponent(recE.url.split('redirect_to=')[1]) === 'https://lexicoil.com/confirmacion?type=recovery',
+  recE?.url);
+check('forgot (Supabase up): address unknown to Blobs still goes to Supabase (Supabase-only signup)',
+  ffresh.status === 200 && recovers.some((r) => r.body.email === 'only-in-supabase@example.com'));
+check('forgot: generic answer mentions the spam folder', /spam/i.test(fe.body.message || ''), fe.body.message);
+
+globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ msg: 'Error sending recovery email' }) });
+mem.set('user:g@example.com', JSON.stringify({ name: 'G', email: 'g@example.com', supabaseId: 'uuid-3' }));
+const fg = await call(forgot, ev({ email: 'g@example.com' }, '198.51.100.43'));
+check('forgot: GoTrue fails for a mirrored account → local Resend link as fallback',
+  fg.status === 200 && sent.some((s) => s[0] === 'reset' && s[1] === 'g@example.com'));
+globalThis.fetch = realFetch;
+
+// The browser must not bypass auth-forgot: that is what hid the mail from Blobs accounts.
+{
+  const fs = require('node:fs');
+  const src = fs.readFileSync(new URL('../js/services/authClient.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('async function forgotPassword'), src.indexOf('function restoreCachedUser'));
+  check('client: forgotPassword always posts to auth-forgot, never Supabase directly',
+    fn.includes("api('auth-forgot'") && !fn.includes('resetPasswordForEmail'));
+}
 
 // ── auth-resend-confirm ──────────────────────────────────────────────────────
 const { handler: resend } = require('../netlify/functions/auth-resend-confirm.js');
