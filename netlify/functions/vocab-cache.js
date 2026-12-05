@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { clientIp } = require('./lib/clientIp.js');
 const { getStoreForEvent } = require('./lib/blobStore.js');
 const { corsHeaders, parseJsonBody, jsonResponse, getBearer } = require('./lib/http.js');
 const { verifyAuthToken } = require('./lib/authLib.js');
@@ -26,15 +27,6 @@ function textHash(text) {
 
 function cacheKey(from, to, text) {
   return `xlat:${from}:${to}:${textHash(text)}`;
-}
-
-function clientIp(event) {
-  const raw =
-    event.headers['x-forwarded-for'] ||
-    event.headers['X-Forwarded-For'] ||
-    event.headers['client-ip'] ||
-    '';
-  return String(raw).split(',')[0].trim() || 'unknown';
 }
 
 function ipHash(ip) {

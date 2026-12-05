@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { clientIp } = require('./clientIp.js');
 
 const MIN_LEN = 5;
 const MAX_LEN = 2000;
@@ -69,15 +70,6 @@ function ipHash(ip, salt) {
     .update(String(ip || 'unknown') + ':' + String(salt || 'lexicoil-feedback'))
     .digest('hex')
     .slice(0, 20);
-}
-
-function clientIp(event) {
-  const raw =
-    event?.headers?.['x-forwarded-for'] ||
-    event?.headers?.['X-Forwarded-For'] ||
-    event?.headers?.['client-ip'] ||
-    '';
-  return String(raw).split(',')[0].trim() || 'unknown';
 }
 
 async function readRateEntry(store, key) {

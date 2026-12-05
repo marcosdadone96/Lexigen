@@ -8,18 +8,10 @@
  * One personal module assembly ≈ 3–5 GETs; 60/min allows many legitimate retries.
  */
 const crypto = require('crypto');
+const { clientIp } = require('./clientIp.js');
 
 const VOCAB_PICK_LIMIT = 60;
 const VOCAB_PICK_WINDOW_MS = 60 * 1000;
-
-function clientIp(event) {
-  const raw =
-    event?.headers?.['x-forwarded-for'] ||
-    event?.headers?.['X-Forwarded-For'] ||
-    event?.headers?.['client-ip'] ||
-    '';
-  return String(raw).split(',')[0].trim() || 'unknown';
-}
 
 function ipHash(ip, salt) {
   return crypto

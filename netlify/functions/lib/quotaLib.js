@@ -5,6 +5,7 @@
 
 const crypto        = require('crypto');
 const { getStoreForEvent } = require('./blobStore.js');
+const { clientIp } = require('./clientIp.js');
 const { casWriteJson, readIdempotentResult, writeIdempotentResult } = require('./casBlob.js');
 const { verifyAuthToken, userKey } = require('./authLib.js');
 const { getBearer }  = require('./http.js');
@@ -26,14 +27,6 @@ function hashIp(ip) {
   // A-3 fix: use a dedicated salt so rotating AUTH_JWT_SECRET doesn't reset guest quotas
   const salt = process.env.GUEST_IP_SALT || process.env.AUTH_JWT_SECRET || process.env.LEXICOIL_JWT_SECRET || 'lexicoil-guest';
   return crypto.createHash('sha256').update(`${ip}:${salt}`).digest('hex').slice(0, 32);
-}
-
-function getClientIp(event) {
-  const fwd =
-    (event.headers &&
-      (event.headers['x-forwarded-for'] || event.headers['X-Forwarded-For'])) || '';
-  const ip = String(fwd).split(',')[0].trim();
-  return ip || 'unknown';
 }
 
 async function loadUser(store, email) {
@@ -98,7 +91,7 @@ async function getQuotaState(event) {
   }
 
   // Guest � identified by IP hash
-  const ipHash = hashIp(getClientIp(event));
+  const ipHash = hashIp(clientIp(event));
   const gKey   = `guest_quota:${ipHash}`;
   let used = 0;
   let expiresAt = 0;
