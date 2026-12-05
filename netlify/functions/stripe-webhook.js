@@ -13,7 +13,7 @@ const {
   bestPlan,
   cancelReplacedSubscriptions,
 } = require('./lib/stripeLib.js');
-const { addCreditTopups } = require('./lib/aiCredits.js');
+const { addCreditTopups, removeCreditTopups } = require('./lib/aiCredits.js');
 const { sendPaymentFailedEmail } = require('./lib/email.js');
 const {
   shouldRevokePro,
@@ -79,6 +79,34 @@ function extractCreditPackMeta(obj) {
   const credits = Number(obj.metadata.credits);
   if (!email || !credits) return null;
   return { email: normalizeEmail(email), credits };
+}
+
+/**
+ * Is this refunded charge a credit pack? Checkout puts the pack metadata on the session only,
+ * so the charge of a checkout pack arrives with empty metadata: look at its PaymentIntent
+ * (auto-recharge sets metadata there) and then at the checkout session that created it.
+ * A failed lookup throws, so Stripe retries instead of the refund revoking a plan by mistake.
+ */
+async function resolveRefundedPack(charge) {
+  const direct = extractCreditPackMeta(charge);
+  if (direct) return direct;
+  const pi = typeof charge?.payment_intent === 'string' ? charge.payment_intent : charge?.payment_intent?.id;
+  const secret = String(process.env.STRIPE_SECRET_KEY || '').trim();
+  if (!pi || !secret) return null;
+  const headers = { Authorization: `Bearer ${secret}` };
+
+  const piRes = await fetch(`https://api.stripe.com/v1/payment_intents/${encodeURIComponent(pi)}`, { headers });
+  if (!piRes.ok) throw new Error(`payment_intent lookup failed: ${piRes.status}`);
+  const fromPi = extractCreditPackMeta(await piRes.json());
+  if (fromPi) return fromPi;
+
+  const sRes = await fetch(
+    `https://api.stripe.com/v1/checkout/sessions?payment_intent=${encodeURIComponent(pi)}&limit=1`,
+    { headers },
+  );
+  if (!sRes.ok) throw new Error(`checkout session lookup failed: ${sRes.status}`);
+  const list = await sRes.json();
+  return extractCreditPackMeta(list?.data?.[0]);
 }
 
 async function handleCreditPack(store, email, credits, idempotencyKey) {
@@ -269,9 +297,20 @@ exports.handler = async (event) => {
       const charge = stripeEvent.data?.object;
       const rawEmail = extractEmail(charge);
 
-      if (charge?.metadata?.kind === 'credit_pack') {
-        // Refunding a credit pack must not take away a subscription the user still pays.
-        console.warn('[stripe-webhook] charge.refunded for a credit pack — plan untouched:', rawEmail || '(no email)');
+      const pack = await resolveRefundedPack(charge);
+      if (pack) {
+        // Refunding a credit pack takes back its credits and never touches the plan.
+        const amount = Number(charge?.amount) || 0;
+        const refunded = Number(charge?.amount_refunded) || 0;
+        const share = amount > 0 ? Math.min(1, refunded / amount) : 1;
+        const toRemove = Math.round(pack.credits * share);
+        const removed = await removeCreditTopups(store, pack.email, toRemove, charge?.id);
+        console.log(
+          '[stripe-webhook] credit pack refunded — plan untouched:',
+          pack.email,
+          `credits ${toRemove}/${pack.credits}`,
+          removed.duplicate ? '(duplicate)' : `removed ${removed.removed}, shortfall ${removed.shortfall || 0}`,
+        );
       } else if (rawEmail) {
         const email = normalizeEmail(rawEmail);
         const result = await revokeProForEmail(store, email, { reason: 'charge_refunded' });

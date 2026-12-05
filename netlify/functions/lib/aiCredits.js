@@ -430,6 +430,63 @@ async function addCreditTopups(store, email, credits, idempotencyKey) {
   return { ok: true, ...result };
 }
 
+/**
+ * Take back the credits of a refunded pack. `creditsToRemove` is cumulative for the charge
+ * (Stripe sends one charge.refunded per refund with the running amount_refunded), so a
+ * ledger per charge makes partial refunds and replays remove each credit once.
+ * Credits already spent cannot be taken back: the balance never goes below zero.
+ */
+async function removeCreditTopups(store, email, creditsToRemove, chargeId) {
+  const target = Math.max(0, Math.floor(Number(creditsToRemove) || 0));
+  if (!email || !chargeId) return { ok: false, error: 'invalid_refund' };
+
+  const ledgerKey = `credit_pack_refund:${chargeId}`;
+  let ledger = null;
+  try {
+    ledger = await store.get(ledgerKey, { type: 'json' });
+  } catch (_) {
+    ledger = null;
+  }
+  const prior = Number(ledger?.removed) || 0;
+  const delta = target - prior;
+  if (delta <= 0) return { ok: true, duplicate: true, removed: 0 };
+
+  const qKey = `quota:${email}`;
+  const month = getMonthKey();
+  let user = null;
+  try {
+    user = await store.get(userKey(email), { type: 'json' });
+  } catch (_) {
+    user = null;
+  }
+  const aiMax = aiMaxForPlan(resolvePlan(user), user, month);
+
+  const result = await casWriteJson(
+    store,
+    qKey,
+    (current) => {
+      const rec = applyMonthlyAiReset(current, aiMax, month);
+      const before = Number(rec.creditTopups) || 0;
+      const taken = Math.min(delta, before);
+      const updated = { ...rec, creditTopups: before - taken };
+      return {
+        payload: buildQuotaPayload(updated),
+        result: { ok: true, removed: taken, shortfall: delta - taken, creditTopups: updated.creditTopups },
+      };
+    },
+    { logTag: '[credit-pack-refund]' },
+  );
+
+  await store
+    .setJSON(ledgerKey, {
+      removed: target,
+      taken: (Number(ledger?.taken) || 0) + (Number(result?.removed) || 0),
+      ts: Date.now(),
+    })
+    .catch(() => {});
+  return { ok: true, ...result };
+}
+
 async function setAutoRechargeEnabled(store, email, enabled) {
   const qKey = `quota:${email}`;
   const month = getMonthKey();
@@ -582,6 +639,7 @@ module.exports = {
   confirmAiCreditConsumption,
   releaseAiCreditConsumption,
   addCreditTopups,
+  removeCreditTopups,
   setAutoRechargeEnabled,
   attemptAutoRecharge,
   readNormalizedQuota,
